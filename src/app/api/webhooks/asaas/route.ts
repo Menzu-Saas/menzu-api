@@ -9,6 +9,7 @@ const eventSchema = z.object({
   account: z.object({ id: z.string().max(100) }).optional(),
   payment: z.object({ id: z.string().max(100) }).optional(),
   transfer: z.object({ id: z.string().max(100) }).optional(),
+  subscription: z.object({ id: z.string().max(100) }).optional(),
 });
 
 export async function POST(request: Request) {
@@ -33,12 +34,12 @@ export async function POST(request: Request) {
     const event = parsed.data;
     const { error } = await asaasStore().from("asaas_webhook_inbox").upsert({
       environment: asaasEnvironment(), event_id: event.id, event_type: event.event,
-      account_id: event.account?.id ?? null, resource_id: event.payment?.id ?? event.transfer?.id ?? null,
+      account_id: event.account?.id ?? null, resource_id: event.payment?.id ?? event.transfer?.id ?? event.subscription?.id ?? null,
     }, { onConflict: "environment,event_id", ignoreDuplicates: true });
     if (error) throw new Error("INBOX_UNAVAILABLE");
     // The event is stored first. Confirmation is best effort here; /api/internal/asaas/reconcile retries.
     // The reconciler fetches the charge from Asaas and never trusts this payload.
-    if (event.event.startsWith("PAYMENT_")) {
+    if (event.event.startsWith("PAYMENT_") || event.event.startsWith("SUBSCRIPTION_")) {
       try { await reconcileAsaasInbox(defaultReconcileDeps(), 5); } catch { /* stays in the inbox */ }
     }
     return Response.json({ received: true });

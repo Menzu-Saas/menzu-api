@@ -30,3 +30,9 @@ it("rejects malformed and oversized input", async () => {
   expect((await POST(request({ ...event, large: "x".repeat(70_000) }))).status).toBe(413);
   expect(upsert).not.toHaveBeenCalled();
 });
+
+it("stores subscription events by subscription id (plan cancelled or inactivated at Asaas)", async () => {
+  const sub = { id: "evt-2", event: "SUBSCRIPTION_DELETED", subscription: { id: "sub_1", status: "INACTIVE" } };
+  expect((await POST(request(sub))).status).toBe(200);
+  expect(upsert).toHaveBeenCalledWith({ environment: "sandbox", event_id: "evt-2", event_type: "SUBSCRIPTION_DELETED", account_id: null, resource_id: "sub_1" }, { onConflict: "environment,event_id", ignoreDuplicates: true });
+});

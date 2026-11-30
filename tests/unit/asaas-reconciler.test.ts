@@ -16,7 +16,7 @@ function makeDb(f: Fixture) {
   const from = (table: string) => {
     const q: Record<string, unknown> = {};
     const chain = () => q;
-    for (const m of ["select", "eq", "is", "like", "order", "limit", "in", "gte"]) q[m] = chain;
+    for (const m of ["select", "eq", "is", "like", "or", "order", "limit", "in", "gte"]) q[m] = chain;
     q.maybeSingle = async () => ({ data: table === "payments" ? f.local ?? f.owner : f.owner, error: null });
     q.then = (resolve: (v: unknown) => void) => resolve({ data: f.inbox, error: null });
     q.update = (patch: unknown) => { updates.push(patch); return { eq: () => ({ eq: async () => ({ error: null }) }) }; };

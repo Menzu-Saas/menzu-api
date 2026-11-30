@@ -2,7 +2,7 @@
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AsaasError, type AsaasClient } from "./asaas-client";
-import { applySubscriptionCharge, menzuAsaasClient } from "./asaas-subscription";
+import { applySubscriptionCharge, applySubscriptionEnded, menzuAsaasClient, subscriptionEnded } from "./asaas-subscription";
 import { PLATFORM_ONLINE_FEE_BPS } from "./asaas-config";
 import { mapAsaasStatus } from "./asaas-provider";
 import { asaasEnvironment } from "./asaas-security";
@@ -111,7 +111,7 @@ export async function sweepPendingAsaasPayments(
 export async function reconcileAsaasInbox(deps: ReconcileDeps, limit = 20): Promise<ReconcileSummary> {
   const summary: ReconcileSummary = { applied: 0, duplicate: 0, skipped: 0, failed: 0 };
   const { data, error } = await deps.db.from("asaas_webhook_inbox").select("event_id,event_type,account_id,resource_id")
-    .eq("environment", deps.environment).is("processed_at", null).like("event_type", "PAYMENT_%")
+    .eq("environment", deps.environment).is("processed_at", null).or("event_type.like.PAYMENT_%,event_type.like.SUBSCRIPTION_%")
     .order("received_at", { ascending: true }).limit(limit);
   if (error) throw new Error("ASAAS_INBOX_UNAVAILABLE");
 
@@ -127,6 +127,13 @@ export async function reconcileAsaasInbox(deps: ReconcileDeps, limit = 20): Prom
     const event = row.data;
     try {
       if (!event.resource_id) { await markDone(event.event_id); summary.skipped++; continue; }
+      // A plan subscription of the Menzu account was deleted or inactivated.
+      if (event.event_type.startsWith("SUBSCRIPTION_")) {
+        const handled = await subscriptionStatusEvent(deps, event.resource_id);
+        await markDone(event.event_id);
+        if (handled) summary.applied++; else summary.skipped++;
+        continue;
+      }
       // Prefer the subaccount id; fall back to the charge id we stored when the charge was created.
       const owner = event.account_id
         ? await deps.db.from("asaas_accounts").select("restaurant_id")
@@ -186,6 +193,20 @@ async function subscriptionEvent(deps: ReconcileDeps, resourceId: string, eventI
   if (!remote.subscription) return false;
   const result = await applySubscriptionCharge(deps.db, { id: remote.id, status: remote.status, value: remote.value, subscription: remote.subscription }, `${deps.environment}:${eventId}`);
   return result !== "unknown_subscription" && result !== "duplicate";
+}
+
+/** A subscription event: the state is read from Asaas with the Menzu key, never from the webhook body. */
+async function subscriptionStatusEvent(deps: ReconcileDeps, subscription: string): Promise<boolean> {
+  if (!deps.menzuClient) throw new Error("ASAAS_NOT_CONFIGURED");
+  let remote: Awaited<ReturnType<AsaasClient["getSubscription"]>>;
+  try {
+    remote = await deps.menzuClient.getSubscription(subscription);
+  } catch (e) {
+    if (e instanceof AsaasError && e.status === 404) return false;
+    throw e;
+  }
+  if (!subscriptionEnded(remote)) return false;
+  return (await applySubscriptionEnded(deps.db, subscription)) === "cancelled";
 }
 
 /** Production wiring: service-role store, each restaurant's decrypted subaccount key and the Menzu key. */

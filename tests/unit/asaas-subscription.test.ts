@@ -25,7 +25,7 @@ function inboxDb(rpcResult = "approved") {
   const updates: unknown[] = [];
   const from = (table: string) => {
     const q: Record<string, unknown> = {};
-    for (const m of ["select", "eq", "is", "like", "order", "limit"]) q[m] = () => q;
+    for (const m of ["select", "eq", "is", "like", "or", "order", "limit"]) q[m] = () => q;
     q.maybeSingle = async () => ({ data: null, error: null }); // not a restaurant charge
     q.then = (resolve: (v: unknown) => void) => resolve({ data: table === "asaas_webhook_inbox" ? [{ event_id: "evt-9", event_type: "PAYMENT_RECEIVED", account_id: "conta-menzu", resource_id: "pay_sub" }] : [], error: null });
     q.update = (patch: unknown) => { updates.push(patch); return { eq: () => ({ eq: async () => ({ error: null }) }) }; };

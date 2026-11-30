@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { defaultReconcileDeps, reconcileAsaasInbox, sweepPendingAsaasPayments } from "@/server/payments/asaas-reconciler";
-import { sweepAsaasSubscriptions } from "@/server/payments/asaas-subscription";
+import { processSubscriptionCancellations, sweepAsaasSubscriptions } from "@/server/payments/asaas-subscription";
 
 export const runtime = "nodejs";
 
@@ -27,12 +27,13 @@ export async function POST(request: Request) {
     const deps = defaultReconcileDeps();
     const inbox = await reconcileAsaasInbox(deps, 50);
     const sweep = await sweepPendingAsaasPayments(deps);
+    const cancellations = await processSubscriptionCancellations(deps.db, deps.menzuClient ?? null);
     let plans: { applied: number; failed: number } | "skipped" = "skipped";
     if (Date.now() - lastPlanSweep >= PLAN_SWEEP_MS) {
       lastPlanSweep = Date.now();
       plans = await sweepAsaasSubscriptions(deps.db, deps.menzuClient ?? null);
     }
-    return Response.json({ inbox, sweep, plans }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ inbox, sweep, cancellations, plans }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return Response.json({ error: "RECONCILE_UNAVAILABLE" }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }

@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { AsaasClient, isAsaasHostedUrl } from "./asaas-client";
+import { AsaasClient, AsaasError, isAsaasHostedUrl } from "./asaas-client";
 import { asaasEnvironment } from "./asaas-security";
 
 /**
@@ -20,9 +20,12 @@ export function subscriptionPaymentStatus(status: string): SubscriptionPaymentSt
       return "approved";
     case "OVERDUE":
       return "rejected";
+    // Refund or chargeback in any phase ends the plan at once (the database revokes the access).
     case "REFUNDED":
     case "REFUND_IN_PROGRESS":
     case "CHARGEBACK_REQUESTED":
+    case "CHARGEBACK_DISPUTE":
+    case "AWAITING_CHARGEBACK_REVERSAL":
       return "refunded";
     case "DELETED":
       return "cancelled";
@@ -55,6 +58,55 @@ export async function applySubscriptionCharge(
   return String(data);
 }
 
+/** True when Asaas no longer bills this subscription (deleted, inactivated or expired). */
+export function subscriptionEnded(remote: { status: string; deleted?: boolean | null }): boolean {
+  return Boolean(remote.deleted) || remote.status !== "ACTIVE";
+}
+
+/** Records that the subscription ended at Asaas. The plan stays until the paid period ends. */
+export async function applySubscriptionEnded(db: SupabaseClient, subscription: string): Promise<string> {
+  const { data, error } = await db.rpc("apply_asaas_subscription_ended", { p_provider_subscription_id: subscription, p_reason: "asaas_inactive" });
+  if (error) throw new Error("SUBSCRIPTION_APPLY_FAILED");
+  return String(data);
+}
+
+/** Gives up retrying a cancellation after this many failures (it stays recorded for support). */
+const MAX_CANCEL_ATTEMPTS = 20;
+
+/**
+ * Sends the queued cancellations to Asaas (owner cancelled, plan replaced). Deleting stops future charges;
+ * a subscription Asaas no longer knows (404) is already gone. Failures are retried on the next run.
+ */
+export async function processSubscriptionCancellations(db: SupabaseClient, client: AsaasClient | null): Promise<{ done: number; failed: number }> {
+  const summary = { done: 0, failed: 0 };
+  if (!client) return summary;
+  const { data, error } = await db.from("asaas_subscription_cancellations").select("provider_subscription_id,attempts,refund_payment_id,refunded_at")
+    .is("done_at", null).lt("attempts", MAX_CANCEL_ATTEMPTS).order("requested_at", { ascending: true }).limit(20);
+  if (error) throw new Error("SUBSCRIPTION_STORAGE_UNAVAILABLE");
+  for (const row of data ?? []) {
+    let patch: Record<string, unknown> = {};
+    try {
+      // Refund first (7-day cancellation): the subscription is only removed once the money is on its way back.
+      if (row.refund_payment_id && !row.refunded_at) {
+        await client.refundPayment(row.refund_payment_id);
+        patch.refunded_at = new Date().toISOString();
+      }
+      try {
+        await client.deleteSubscription(row.provider_subscription_id);
+      } catch (e) {
+        if (!(e instanceof AsaasError && e.status === 404)) throw e;
+      }
+      patch = { ...patch, done_at: new Date().toISOString(), last_error: null };
+    } catch (e) {
+      patch = { ...patch, attempts: row.attempts + 1, last_error: e instanceof AsaasError ? `${e.code}:${e.status ?? ""}` : "UNKNOWN" };
+    }
+    const { error: e } = await db.from("asaas_subscription_cancellations").update(patch).eq("provider_subscription_id", row.provider_subscription_id);
+    if (e) throw new Error("SUBSCRIPTION_STORAGE_UNAVAILABLE");
+    if (patch.done_at) summary.done++; else summary.failed++;
+  }
+  return summary;
+}
+
 /**
  * Safety net for plans: asks Asaas about the charges of every Asaas subscription (also the ones still
  * waiting for their first payment) and applies new states. Repeated runs change nothing.
@@ -76,6 +128,11 @@ export async function sweepAsaasSubscriptions(db: SupabaseClient, client: AsaasC
         for (const charge of charges) {
           const result = await applySubscriptionCharge(db, { ...charge, subscription }, `${env}:subsweep:${charge.id}:${charge.status}`);
           if (result !== "duplicate" && result !== "unknown_subscription") summary.applied++;
+        }
+        // The plan in use: if Asaas stopped billing it and the webhook was lost, end it here too.
+        if (row.provider === "asaas" && subscription === row.provider_subscription_id && client.getSubscription) {
+          const remote = await client.getSubscription(subscription);
+          if (subscriptionEnded(remote) && (await applySubscriptionEnded(db, subscription)) === "cancelled") summary.applied++;
         }
       } catch {
         summary.failed++;
