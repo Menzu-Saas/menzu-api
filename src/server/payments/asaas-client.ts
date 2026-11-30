@@ -149,13 +149,14 @@ export class AsaasClient {
    * Monthly plan charged by the Menzu account. billingType UNDEFINED lets the customer choose Pix, boleto or
    * card on Asaas' own invoice page.
    */
-  createSubscription(input: { customer: string; amountCents: number; nextDueDate: string; description: string; externalReference: string }) {
+  createSubscription(input: { customer: string; amountCents: number; nextDueDate: string; description: string; externalReference: string; cycle?: "MONTHLY" | "YEARLY" }) {
     const value = z.object({
       customer: z.string().regex(/^cus_[a-zA-Z0-9]+$/), amountCents: cents, nextDueDate: z.iso.date(),
       description: z.string().trim().min(1).max(500), externalReference: reference,
+      cycle: z.enum(["MONTHLY", "YEARLY"]).default("MONTHLY"),
     }).parse(input);
     return this.request("/subscriptions", z.object({ id: z.string().min(1), status: z.string().min(1) }), {
-      customer: value.customer, billingType: "UNDEFINED", cycle: "MONTHLY", value: value.amountCents / 100,
+      customer: value.customer, billingType: "UNDEFINED", cycle: value.cycle, value: value.amountCents / 100,
       nextDueDate: value.nextDueDate, description: value.description, externalReference: value.externalReference,
     });
   }
