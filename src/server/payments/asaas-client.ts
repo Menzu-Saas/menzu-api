@@ -94,8 +94,13 @@ export class AsaasClient {
     return value;
   }
 
-  getStatement() {
-    return this.request("/financialTransactions?limit=20&offset=0", z.object({
+  /** Account statement, most recent first. Dates are YYYY-MM-DD (inclusive). */
+  getStatement(query: { offset?: number; limit?: number; startDate?: string; finishDate?: string } = {}) {
+    const params = new URLSearchParams({ limit: String(Math.min(100, Math.max(1, query.limit ?? 20))), offset: String(Math.max(0, query.offset ?? 0)) });
+    for (const [key, value] of [["startDate", query.startDate], ["finishDate", query.finishDate]] as const) {
+      if (value && /^\d{4}-\d{2}-\d{2}$/.test(value)) params.set(key, value);
+    }
+    return this.request(`/financialTransactions?${params}`, z.object({
       data: z.array(z.object({ id: z.string(), date: z.string(), description: z.string().nullish(), value: z.number().finite(), type: z.string() })),
       hasMore: z.boolean(),
     }));
